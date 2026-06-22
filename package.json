@@ -16,10 +16,16 @@
     "@cloudflare/workers-oauth-provider": "^0.3.2",
     "@cloudflare/workers-types": "^4.20250312.0",
     "agents": "^0.0.98",
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1",
     "hono": "^4.12.9",
-    "marked": "^18.0.0"
+    "marked": "^18.0.0",
+    "msnodesqlv8": "^5.2.0",
+    "mssql": "^12.5.5"
   },
   "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/mssql": "^12.3.0",
     "typescript": "^5.7.0",
     "wrangler": "^4.0.0"
   }
