@@ -16,7 +16,7 @@ import { createRequire } from "node:module";
 import express, { type Request, type Response } from "express";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { mcpAuthRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";
+import { mcpAuthRouter, createOAuthMetadata } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 
 import type { AppEnv, AuthProps } from "./types/acumatica";
@@ -111,8 +111,23 @@ async function main(): Promise<void> {
   const app = express();
   app.use(express.json());
 
+  // Build the OAuth metadata object so we can augment it before serving.
+  // We add client_id_metadata_document_supported so claude.ai (which uses CIMD
+  // rather than DCR) knows our server handles URL-format client IDs.
+  // We also alias /.well-known/openid-configuration for ChatGPT compatibility.
+  // Both handlers are mounted BEFORE mcpAuthRouter so they shadow the SDK's
+  // default metadata handler for these two paths.
+  const oauthMetadata = createOAuthMetadata({ provider: authProvider, issuerUrl, baseUrl: issuerUrl });
+  const enhancedMetadata = { ...oauthMetadata, client_id_metadata_document_supported: true };
+  const metadataHandler = (_req: Request, res: Response): void => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json(enhancedMetadata);
+  };
+  app.get("/.well-known/oauth-authorization-server", metadataHandler);
+  app.get("/.well-known/openid-configuration", metadataHandler);
+
   // SDK auth router: installs /authorize, /token, /register, /revoke,
-  // /.well-known/oauth-authorization-server, /.well-known/oauth-protected-resource
+  // /.well-known/oauth-authorization-server (shadowed above), /.well-known/oauth-protected-resource
   // MUST be mounted at app root per SDK docs.
   app.use(mcpAuthRouter({ provider: authProvider, issuerUrl, baseUrl: issuerUrl }));
 

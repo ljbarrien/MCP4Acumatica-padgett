@@ -72,15 +72,28 @@ interface StoredMcpRefresh {
 }
 
 /**
- * KV-backed OAuth client store. Supports DCR so Claude can register
- * dynamically without pre-configuration. Clients never expire.
+ * KV-backed OAuth client store. Supports DCR and CIMD.
+ *
+ * CIMD (Client ID Metadata Document): when client_id is an https URL, the
+ * store fetches the metadata document from that URL and caches it for 1 hour.
+ * This is how claude.ai connects — it sends
+ * client_id=https://claude.ai/oauth/mcp-oauth-client-metadata rather than
+ * doing a DCR registration first. Clients never expire (DCR); CIMD cache TTL = 1h.
  */
 export class KvClientsStore implements OAuthRegisteredClientsStore {
   constructor(private readonly store: IKeyValueStore) {}
 
   async getClient(clientId: string): Promise<OAuthClientInformationFull | undefined> {
+    // Standard DCR lookup
     const raw = await this.store.get(`oauth_client:${clientId}`);
-    return raw ? (JSON.parse(raw) as OAuthClientInformationFull) : undefined;
+    if (raw) return JSON.parse(raw) as OAuthClientInformationFull;
+
+    // CIMD: if client_id is an https URL, fetch the client metadata document
+    let url: URL;
+    try { url = new URL(clientId); } catch { return undefined; }
+    if (url.protocol !== "https:") return undefined;
+
+    return this.fetchAndCacheCimdClient(clientId);
   }
 
   async registerClient(
@@ -93,6 +106,50 @@ export class KvClientsStore implements OAuthRegisteredClientsStore {
     };
     await this.store.put(`oauth_client:${full.client_id}`, JSON.stringify(full));
     return full;
+  }
+
+  private async fetchAndCacheCimdClient(
+    clientId: string
+  ): Promise<OAuthClientInformationFull | undefined> {
+    const cacheKey = `cimd:${clientId}`;
+    const cached = await this.store.get(cacheKey);
+    if (cached) return JSON.parse(cached) as OAuthClientInformationFull;
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      let fetchRes: Awaited<ReturnType<typeof fetch>>;
+      try {
+        fetchRes = await fetch(clientId, {
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!fetchRes.ok) {
+        console.error(JSON.stringify({ level: "error", type: "cimd_fetch_failed", clientId, status: fetchRes.status }));
+        return undefined;
+      }
+      const doc = (await fetchRes.json()) as Record<string, unknown>;
+      const client: OAuthClientInformationFull = {
+        client_id: clientId,
+        client_id_issued_at: Math.floor(Date.now() / 1000),
+        redirect_uris: Array.isArray(doc.redirect_uris) ? (doc.redirect_uris as string[]) : [],
+        token_endpoint_auth_method:
+          typeof doc.token_endpoint_auth_method === "string" ? doc.token_endpoint_auth_method : "none",
+        grant_types: Array.isArray(doc.grant_types) ? (doc.grant_types as string[]) : ["authorization_code"],
+        response_types: Array.isArray(doc.response_types) ? (doc.response_types as string[]) : ["code"],
+        client_name: typeof doc.client_name === "string" ? doc.client_name : undefined,
+        client_uri: typeof doc.client_uri === "string" ? doc.client_uri : undefined,
+      };
+      await this.store.put(cacheKey, JSON.stringify(client), { expirationTtl: 3600 });
+      console.log(JSON.stringify({ level: "info", type: "cimd_client_registered", clientId }));
+      return client;
+    } catch (err) {
+      console.error(JSON.stringify({ level: "error", type: "cimd_fetch_failed", clientId, error: String(err) }));
+      return undefined;
+    }
   }
 }
 
